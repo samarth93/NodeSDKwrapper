@@ -24,17 +24,20 @@ class VideoProcessor {
         this.socket = null;
         this.isConnected = false;
         this.isReady = false;
+        this.receiveBuffer = Buffer.alloc(0);
     }
 
     connect() {
-        console.log(`[VideoWorker] Connecting to socket: ${this.socketPath}`);
+        // console.log(`[VideoWorker] Connecting to socket: ${this.socketPath}`);
         this.socket = net.createConnection(this.socketPath, () => {
-            console.log(`[VideoWorker] Connected to socket successfully`);
+            // console.log(`[VideoWorker] Connected to socket successfully`);
             this.socket.setNoDelay(true);
             this.isConnected = true;
             this.performHandshake();
             parentPort.postMessage({ type: 'connected' });
         });
+
+        this.socket.on('data', (data) => this.handleIncomingData(data));
 
         this.socket.on('error', (err) => {
             this.isConnected = false;
@@ -83,45 +86,16 @@ class VideoProcessor {
         this.socket.write(payload);
     }
 
-    rgbaToYuv420p(rgba, width, height) {
-        const frameSize = width * height;
-        const yuv = Buffer.alloc(frameSize * 1.5);
-
-        let yIndex = 0;
-        let uIndex = frameSize;
-        let vIndex = frameSize + (frameSize / 4);
-
-        for (let j = 0; j < height; j++) {
-            for (let i = 0; i < width; i++) {
-                const rgbaIndex = (j * width + i) * 4;
-                const r = rgba[rgbaIndex];
-                const g = rgba[rgbaIndex + 1];
-                const b = rgba[rgbaIndex + 2];
-
-                const y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                yuv[yIndex++] = Math.min(Math.max(y, 0), 255);
-
-                if (j % 2 === 0 && i % 2 === 0) {
-                    const u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                    const v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    yuv[uIndex++] = Math.min(Math.max(u, 0), 255);
-                    yuv[vIndex++] = Math.min(Math.max(v, 0), 255);
-                }
-            }
-        }
-
-        return yuv;
-    }
-
     processAndSend(msg) {
         if (!this.isReady) {
-            console.log(`[VideoWorker] Not ready to process frame (isReady: ${this.isReady}, isConnected: ${this.isConnected})`);
             return;
         }
 
-        console.log(`[VideoWorker] Processing video frame: ${msg.data.length} bytes, ${msg.width}x${msg.height}, format: ${msg.format}`);
+        if (msg.isEncoded) {
+             this.transmit(msg.data, PROTOCOL.MESSAGE_TYPE_VIDEO);
+             return;
+        }
         
-        // Send RGBA data directly to Python server - Python will handle conversion
         const videoFrame = VideoFrame.create({
             data: msg.data,
             width: msg.width,
@@ -131,10 +105,35 @@ class VideoProcessor {
         });
 
         const buffer = VideoFrame.encode(videoFrame).finish();
-        console.log(`[VideoWorker] Encoded video frame: ${buffer.length} bytes`);
-
         this.transmit(buffer, PROTOCOL.MESSAGE_TYPE_VIDEO);
-        console.log(`[VideoWorker] Transmitted video frame to socket`);
+    }
+
+    handleIncomingData(data) {
+        this.receiveBuffer = Buffer.concat([this.receiveBuffer, data]);
+
+        while (this.receiveBuffer.length >= 5) { // Header size
+            const messageLength = this.receiveBuffer.readUInt32BE(0);
+            const messageType = this.receiveBuffer[4];
+
+            if (this.receiveBuffer.length >= 5 + messageLength) {
+                const messageData = this.receiveBuffer.subarray(5, 5 + messageLength);
+                this.receiveBuffer = this.receiveBuffer.subarray(5 + messageLength);
+
+                if (messageType === PROTOCOL.MESSAGE_TYPE_VIDEO) {
+                    try {
+                        const videoFrame = VideoFrame.decode(messageData);
+                        parentPort.postMessage({
+                            type: 'video-frame-received',
+                            data: videoFrame
+                        });
+                    } catch (error) {
+                        // console.error('Failed to decode video frame:', error);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
     }
 
     disconnect() {
@@ -150,15 +149,12 @@ class VideoProcessor {
 const processor = new VideoProcessor(workerData.socketPath, workerData.sessionId);
 
 parentPort.on('message', (message) => {
-    if (message.type === 'encode') {
-        // console.log('[Video Worker] Encoding frame');
-    }
     const handlers = {
         connect: () => {
             processor.connect();
         },
         encode: () => processor.processAndSend(message),
-        'video-frame': () => processor.transmit(message.data, PROTOCOL.MESSAGE_TYPE_VIDEO),
+        'video-frame': () => processor.processAndSend({ ...message, isEncoded: true }),
         disconnect: () => processor.disconnect()
     };
 

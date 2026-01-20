@@ -1,3 +1,5 @@
+import * as https from 'https';
+import * as http from 'http';
 import { API_BASE_URL } from '../constants';
 
 /**
@@ -14,13 +16,14 @@ export class HTTPClient {
      * @returns Promise resolving to the response data
      */
     static async request<T>(method: string, endpoint: string, token: string, body?: any): Promise<T> {
-        const https = await import('https');
         const url = endpoint.startsWith('http') ? new URL(endpoint) : new URL(`${API_BASE_URL}${endpoint}`);
+        const client = url.protocol === 'http:' ? http : https;
+        const port = url.port ? parseInt(url.port) : (url.protocol === 'http:' ? 80 : 443);
 
         return new Promise((resolve, reject) => {
-            const req = https.request({
+            const req = client.request({
                 hostname: url.hostname,
-                port: 443,
+                port,
                 path: url.pathname + url.search,
                 method,
                 headers: { 'Authorization': token, 'Content-Type': 'application/json' }
@@ -29,24 +32,41 @@ export class HTTPClient {
                 res.on('data', (chunk) => data += chunk);
                 res.on('end', () => {
                     let response;
-                    try {
-                        response = data ? JSON.parse(data) : {};
-                    } catch (error) {
-                        response = data;
+                    const isJson = res.headers['content-type']?.includes('application/json');
+
+                    if (data && data.trim()) {
+                        try {
+                            response = JSON.parse(data);
+                        } catch (error) {
+                            if (isJson) {
+                                console.warn('[HTTPClient] Failed to parse expected JSON response:', error);
+                            }
+                            response = data;
+                        }
+                    } else {
+                        response = {};
                     }
 
                     if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
                         resolve(response as T);
                     } else {
-                        const message = (typeof response === 'object' && response !== null)
-                            ? (response.message || `Request failed with status ${res.statusCode}`)
-                            : (response || `Request failed with status ${res.statusCode}`);
+                        let message = `Request failed with status ${res.statusCode}`;
+                        if (typeof response === 'object' && response !== null) {
+                            const r = response as any;
+                            message = r.message || r.error || message;
+                        } else if (typeof response === 'string' && response.length > 0) {
+                            message = response;
+                        }
+
                         reject(new Error(message));
                     }
                 });
             });
-            req.on('error', reject);
-            if (body) req.write(JSON.stringify(body));
+            req.on('error', (err) => reject(new Error(`Network request failed: ${err.message}`)));
+
+            if (body) {
+                req.write(JSON.stringify(body));
+            }
             req.end();
         });
     }

@@ -27,12 +27,13 @@ class AudioProcessor {
         this.socket = null;
         this.isConnected = false;
         this.isReady = false;
+        this.receiveBuffer = Buffer.alloc(0);
     }
 
     connect() {
-        console.log(`[AudioWorker] Connecting to socket: ${this.socketPath}`);
+        // console.log(`[AudioWorker] Connecting to socket: ${this.socketPath}`);
         this.socket = net.createConnection(this.socketPath, () => {
-            console.log(`[AudioWorker] Connected to socket successfully`);
+            // console.log(`[AudioWorker] Connected to socket successfully`);
             this.socket.setNoDelay(true);
             this.isConnected = true;
             this.performHandshake();
@@ -94,18 +95,32 @@ class AudioProcessor {
         }
 
         const ratio = TARGET_SAMPLE_RATE / inputRate;
-        const samplesPerChannel = input.length / (inputChannels * 2);
-        const outputSamples = Math.floor(samplesPerChannel * ratio);
+        const inputSamples = input.length / 2 / inputChannels; // 16-bit input
+        const outputSamples = Math.floor(inputSamples * ratio);
         const output = Buffer.alloc(outputSamples * TARGET_CHANNELS * 2);
 
         for (let i = 0; i < outputSamples; i++) {
-            const srcIndex = Math.floor(i / ratio);
-            const srcOffset = srcIndex * inputChannels * 2;
+            const srcPos = i / ratio;
+            const srcIndex = Math.floor(srcPos);
+            const nextIndex = Math.min(srcIndex + 1, inputSamples - 1);
+            const fraction = srcPos - srcIndex;
 
             for (let ch = 0; ch < TARGET_CHANNELS; ch++) {
+                // Map target channel to source channel
+                // If converting mono to stereo, reuse ch 0. If stereo to mono, maybe average?
+                // For now assuming simple duplication or truncation
                 const inputCh = Math.min(ch, inputChannels - 1);
-                const sample = input.readInt16LE(srcOffset + inputCh * 2);
-                output.writeInt16LE(sample, (i * TARGET_CHANNELS + ch) * 2);
+
+                const srcOffset1 = (srcIndex * inputChannels + inputCh) * 2;
+                const srcOffset2 = (nextIndex * inputChannels + inputCh) * 2;
+
+                const sample1 = input.readInt16LE(srcOffset1);
+                const sample2 = input.readInt16LE(srcOffset2);
+
+                // Linear Interpolation
+                const interpolated = Math.round(sample1 + (sample2 - sample1) * fraction);
+
+                output.writeInt16LE(interpolated, (i * TARGET_CHANNELS + ch) * 2);
             }
         }
 
@@ -114,15 +129,25 @@ class AudioProcessor {
 
     processAndSend(msg) {
         if (!this.isReady) {
-            console.log(`[AudioWorker] Not ready to process frame (isReady: ${this.isReady}, isConnected: ${this.isConnected})`);
             return;
         }
 
-        console.log(`[AudioWorker] Processing audio frame: ${msg.data.length} bytes, sampleRate: ${msg.sampleRate}, channels: ${msg.channels}`);
+        // Check if data is already encoded (from msg.type === 'audio-frame' path)
+        // If msg.data is raw audio, we process it. If it is encoded protobuf buffer, we transmit it directly.
+        // The original code was inconsistent. 'audio-frame' came with encoded buffer. 'encode' came with raw data object.
+        // We will assume that if 'msg.data' is a raw buffer/array and we have sampleRate/channels props, it is raw.
+        // If it looks like a protobuf encoded buffer, we might need a flag.
+        // But to keep it simple and consistent with previous "audio-frame" path:
+
+        if (msg.isEncoded) {
+             this.transmit(msg.data, PROTOCOL.MESSAGE_TYPE_AUDIO);
+             return;
+        }
+
+        // Raw PCM processing
         const sampleRate = msg.sampleRate || 48000;
         const channels = msg.channels || 2;
 
-        // Convert Array data back to Buffer if needed
         let audioData = msg.data;
         if (Array.isArray(audioData)) {
             audioData = Buffer.from(audioData);
@@ -132,7 +157,6 @@ class AudioProcessor {
 
         if (sampleRate !== TARGET_SAMPLE_RATE || channels !== TARGET_CHANNELS) {
             processedData = this.resample(audioData, sampleRate, channels);
-            console.log(`[AudioWorker] Resampled audio: ${audioData.length} -> ${processedData.length} bytes`);
         }
 
         const audioFrame = AudioFrame.create({
@@ -143,15 +167,11 @@ class AudioProcessor {
         });
 
         const buffer = AudioFrame.encode(audioFrame).finish();
-        console.log(`[AudioWorker] Encoded audio frame: ${buffer.length} bytes`);
-
         this.transmit(buffer, PROTOCOL.MESSAGE_TYPE_AUDIO);
-        console.log(`[AudioWorker] Transmitted audio frame to socket`);
     }
 
     handleIncomingData(data) {
-        // Buffer incoming data and parse audio frames
-        this.receiveBuffer = Buffer.concat([this.receiveBuffer || Buffer.alloc(0), data]);
+        this.receiveBuffer = Buffer.concat([this.receiveBuffer, data]);
         
         while (this.receiveBuffer.length >= 5) { // Header size
             const messageLength = this.receiveBuffer.readUInt32BE(0);
@@ -164,17 +184,16 @@ class AudioProcessor {
                 if (messageType === PROTOCOL.MESSAGE_TYPE_AUDIO) {
                     try {
                         const audioFrame = AudioFrame.decode(messageData);
-                        // Forward received audio to main thread
                         parentPort.postMessage({ 
                             type: 'audio-frame-received', 
                             data: audioFrame 
                         });
                     } catch (error) {
-                        console.error('Failed to decode audio frame:', error);
+                        // console.error('Failed to decode audio frame:', error);
                     }
                 }
             } else {
-                break; // Wait for more data
+                break;
             }
         }
     }
@@ -195,7 +214,9 @@ parentPort.on('message', (message) => {
     const handlers = {
         connect: () => processor.connect(),
         encode: () => processor.processAndSend(message),
-        'audio-frame': () => processor.transmit(message.data, PROTOCOL.MESSAGE_TYPE_AUDIO),
+        // Previously 'audio-frame' called transmit directly.
+        // Now we flag it as encoded to use processAndSend logic
+        'audio-frame': () => processor.processAndSend({ ...message, isEncoded: true }),
         disconnect: () => processor.disconnect()
     };
 
