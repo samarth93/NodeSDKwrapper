@@ -4,6 +4,7 @@ import struct
 import sys
 import fractions
 import av
+import logging
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'proto'))
 
@@ -17,6 +18,10 @@ import participant_events_pb2
 import participant_methods_pb2
 import stream_pb2
 import protocol_pb2
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger("VideoSDK-Server")
 
 CONFIG = {
     'SOCKET_PATH': os.getenv('VIDEOSDK_SOCKET_PATH', '/tmp/videosdk_electron/videosdk.sock'),
@@ -51,8 +56,8 @@ class SessionContext:
             header = struct.pack('>I', len(payload) + 1)
             self.control_writer.write(header + bytes([message_type]) + payload)
             await self.control_writer.drain()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error(f"Error transmitting message: {e}")
 
     async def send_meeting_event(self, event_name, **kwargs):
         message = meeting_events_pb2.MeetingEvent(event=event_name, **kwargs)
@@ -93,6 +98,7 @@ class SessionContext:
                 if asyncio.iscoroutine(result):
                     await result
         except Exception as error:
+            logger.error(f"Error processing meeting method {request.method}: {error}")
             response.success = False
             response.error = str(error)
 
@@ -105,7 +111,7 @@ class SessionContext:
         if self.meeting:
             self.audio_track_adapter = AudioTrackAdapter()
             self.meeting.enable_mic(self.audio_track_adapter)
-            print(f"[DEBUG] Microphone activated for session {self.session_id}")
+            logger.info(f"Microphone activated for session {self.session_id}")
             try:
                 self.audio_encoder = av.CodecContext.create('libopus', 'w')
                 self.audio_encoder.sample_rate = 48000
@@ -122,28 +128,28 @@ class SessionContext:
                     rate=48000,
                     frame_size=960
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.error(f"Error activating microphone: {e}")
 
     async def activate_webcam(self):
         if self.meeting:
             self.video_track_adapter = VideoTrackAdapter()
             self.meeting.enable_webcam(self.video_track_adapter)
-            print(f"[DEBUG] Webcam activated for session {self.session_id}")
+            logger.info(f"Webcam activated for session {self.session_id}")
 
     async def deactivate_webcam(self):
         if self.meeting and self.video_track_adapter:
             self.meeting.disable_webcam()
             self.video_track_adapter.stop()
             self.video_track_adapter = None
-            print(f"[DEBUG] Webcam deactivated for session {self.session_id}")
+            logger.info(f"Webcam deactivated for session {self.session_id}")
 
     async def deactivate_microphone(self):
         if self.meeting and self.audio_track_adapter:
             self.meeting.disable_mic()
             self.audio_track_adapter.stop()
             self.audio_track_adapter = None
-            print(f"[DEBUG] Microphone deactivated for session {self.session_id}")
+            logger.info(f"Microphone deactivated for session {self.session_id}")
 
     async def process_participant_method(self, request):
         response = participant_methods_pb2.ParticipantMethodResponse(
@@ -171,6 +177,7 @@ class SessionContext:
                 if asyncio.iscoroutine(result):
                     await result
         except Exception as error:
+            logger.error(f"Error processing participant method {request.method}: {error}")
             response.success = False
             response.error = str(error)
 
@@ -187,13 +194,13 @@ class SessionContext:
         return self.meeting.participants.get(participant_id)
 
     async def initialize_meeting(self, join_request):
-        print(f"[Python] initializing meeting with: webcam={join_request.webcam_enabled}, mic={join_request.mic_enabled}")
+        logger.info(f"[Python] initializing meeting with: webcam={join_request.webcam_enabled}, mic={join_request.mic_enabled}")
         
         # Always create track adapters - we'll enable/disable them as needed
         self.video_track_adapter = VideoTrackAdapter()
         self.audio_track_adapter = AudioTrackAdapter()
         
-        print(f"[Python] Created track adapters: video={self.video_track_adapter}, audio={self.audio_track_adapter}")
+        logger.info(f"[Python] Created track adapters: video={self.video_track_adapter}, audio={self.audio_track_adapter}")
 
         self.meeting = VideoSDK.init_meeting(
             meeting_id=join_request.meeting_id,
@@ -206,45 +213,49 @@ class SessionContext:
             custom_audio_track=self.audio_track_adapter
         )
 
-        print(f"[Python] Meeting initialized: {self.meeting}")
+        logger.info(f"[Python] Meeting initialized: {self.meeting}")
         
         self.event_dispatcher = MeetingEventDispatcher(self)
         self.meeting.add_event_listener(self.event_dispatcher)
         
-        print("[Python] Joining meeting...")
+        logger.info("[Python] Joining meeting...")
         self.meeting.join()
-        print("[Python] Meeting joined")
+        logger.info("[Python] Meeting joined")
         
         if join_request.webcam_enabled and self.video_track_adapter:
-            print("[Python] Enabling webcam...")
+            logger.info("[Python] Enabling webcam...")
             self.meeting.enable_webcam(self.video_track_adapter)
-            print("[Python] Webcam enabled")
+            logger.info("[Python] Webcam enabled")
         
         if join_request.mic_enabled and self.audio_track_adapter:
-            print("[Python] Enabling microphone...")
+            logger.info("[Python] Enabling microphone...")
             self.meeting.enable_mic(self.audio_track_adapter)
-            print("[Python] Microphone enabled")
+            logger.info("[Python] Microphone enabled")
 
     def feed_video_frame(self, frame):
         if self.video_track_adapter and self.is_active:
-            print(f"[Python] Received video frame: {len(frame.data)} bytes, {frame.width}x{frame.height}")
-            self.video_track_adapter.feed(frame.data, frame.width, frame.height)
-            print(f"[Python] Video frame fed to track adapter")
+            # logger.debug(f"[Python] Received video frame: {len(frame.data)} bytes, {frame.width}x{frame.height}")
+            try:
+                self.video_track_adapter.feed(frame.data, frame.width, frame.height)
+            except Exception as e:
+                logger.error(f"Error feeding video frame: {e}")
+            # logger.debug(f"[Python] Video frame fed to track adapter")
         else:
-            print(f"[Python] Video frame NOT fed (adapter: {self.video_track_adapter}, active: {self.is_active})")
+             pass
+            # logger.debug(f"[Python] Video frame NOT fed (adapter: {self.video_track_adapter}, active: {self.is_active})")
 
     def feed_audio_frame(self, frame):
         if not (self.audio_track_adapter and self.is_active):
-            print(f"[Python] Audio frame NOT fed (adapter: {self.audio_track_adapter}, active: {self.is_active})")
+            # logger.debug(f"[Python] Audio frame NOT fed (adapter: {self.audio_track_adapter}, active: {self.is_active})")
             return
         try:
-            print(f"[Python] Received audio frame: {len(frame.data)} bytes, sample rate: {frame.sample_rate}, channels: {frame.channels}")
+            # logger.debug(f"[Python] Received audio frame: {len(frame.data)} bytes, sample rate: {frame.sample_rate}, channels: {frame.channels}")
             self.audio_pcm_buffer.extend(frame.data)
             frame_bytes = 960 * 2 * 2
             while len(self.audio_pcm_buffer) >= frame_bytes:
                 chunk = bytes(self.audio_pcm_buffer[:frame_bytes])
                 del self.audio_pcm_buffer[:frame_bytes]
-                print(f"[Python] Processing audio chunk: {len(chunk)} bytes")
+                # logger.debug(f"[Python] Processing audio chunk: {len(chunk)} bytes")
                 audio_frame = av.AudioFrame(format='s16', layout='stereo', samples=960)
                 audio_frame.sample_rate = 48000
                 audio_frame.pts = None
@@ -254,9 +265,9 @@ class SessionContext:
                     for resampled in self.audio_resampler.resample(audio_frame):
                         for packet in self.audio_encoder.encode(resampled):
                             self.audio_track_adapter.feed(bytes(packet), channels=2)
-                            print(f"[Python] Audio packet fed to track adapter: {len(packet)} bytes")
+                            # logger.debug(f"[Python] Audio packet fed to track adapter: {len(packet)} bytes")
         except Exception as e:
-            print(f"[Python] Error processing audio frame: {e}")
+            logger.error(f"Error processing audio frame: {e}")
             pass
 
     async def cleanup(self):
@@ -306,8 +317,8 @@ class MessageRouter:
             result = handler(message)
             if asyncio.iscoroutine(result):
                 await result
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error(f"Error dispatching message type {message_type}: {e}")
 
 
 class VideoSDKServer:
@@ -321,7 +332,7 @@ class VideoSDKServer:
             path=CONFIG['SOCKET_PATH']
         )
         # Signal that server is ready to accept connections
-        print(f"Python media server ready at {CONFIG['SOCKET_PATH']}")
+        logger.info(f"Python media server ready at {CONFIG['SOCKET_PATH']}")
         async with server:
             await server.serve_forever()
 
@@ -343,6 +354,7 @@ class VideoSDKServer:
             message_payload = await reader.readexactly(message_length - 1)
 
             if message_type != protocol_pb2.MessageType.PIPE_HANDSHAKE:
+                logger.warning(f"Invalid handshake message type: {message_type}")
                 writer.close()
                 return
 
@@ -353,17 +365,19 @@ class VideoSDKServer:
                 await self.establish_session(handshake.session_id, reader, writer)
             else:
                 await self.attach_media_pipeline(handshake, reader, writer)
-        except Exception:
+        except Exception as e:
+            logger.error(f"Error handling incoming connection: {e}")
             writer.close()
 
     async def establish_session(self, session_id, reader, writer):
         session = SessionContext(session_id, reader, writer)
         self.sessions[session_id] = session
+        logger.info(f"Session established: {session_id}")
 
         try:
             await self.process_control_messages(session)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error(f"Error processing control messages for session {session_id}: {e}")
         finally:
             await self.cleanup_session(session_id)
 
@@ -373,8 +387,11 @@ class VideoSDKServer:
         session = self.sessions.get(session_id)
 
         if not session:
+            logger.warning(f"Attempted to attach media pipeline to non-existent session: {session_id}")
             writer.close()
             return
+
+        logger.info(f"Attaching media pipeline (type {pipe_type}) to session {session_id}")
 
         if pipe_type == CONFIG['PIPE_TYPE_AUDIO']:
             session.audio_reader = reader
@@ -385,6 +402,7 @@ class VideoSDKServer:
             session.video_writer = writer
             await self.process_video_pipeline(session)
         else:
+            logger.warning(f"Unknown pipe type: {pipe_type}")
             writer.close()
 
     async def process_control_messages(self, session):
@@ -396,7 +414,11 @@ class VideoSDKServer:
                 message_type = ord(message_type_byte)
                 message_payload = await session.control_reader.readexactly(message_length - 1)
                 await MessageRouter.dispatch(session, message_type, message_payload)
-            except Exception:
+            except asyncio.IncompleteReadError:
+                logger.info(f"Control channel closed for session {session.session_id}")
+                break
+            except Exception as e:
+                logger.error(f"Error reading control message: {e}")
                 break
 
     async def process_audio_pipeline(self, session):
@@ -412,7 +434,10 @@ class VideoSDKServer:
                     frame = stream_pb2.AudioFrame()
                     frame.ParseFromString(message_payload)
                     session.feed_audio_frame(frame)
-            except Exception:
+            except asyncio.IncompleteReadError:
+                 break
+            except Exception as e:
+                logger.error(f"Error in audio pipeline: {e}")
                 break
 
     async def process_video_pipeline(self, session):
@@ -428,11 +453,15 @@ class VideoSDKServer:
                     frame = stream_pb2.VideoFrame()
                     frame.ParseFromString(message_payload)
                     session.feed_video_frame(frame)
-            except Exception:
+            except asyncio.IncompleteReadError:
+                 break
+            except Exception as e:
+                logger.error(f"Error in video pipeline: {e}")
                 break
 
     async def cleanup_session(self, session_id):
         if session_id in self.sessions:
+            logger.info(f"Cleaning up session {session_id}")
             session = self.sessions[session_id]
             await session.cleanup()
             del self.sessions[session_id]

@@ -93,8 +93,13 @@ class VideoSDK extends EventEmitter {
         return new Promise((resolve, reject) => {
             const serverPath = path.join(__dirname, '..', '..', 'server', 'main.py');
             const venvPython = path.join(__dirname, '..', '..', 'server', 'venv', 'bin', 'python');
-            if (!fs.existsSync(serverPath)) return reject(new Error(`Server script not found`));
-            const pythonExecutable = fs.existsSync(venvPython) ? venvPython : 'python3.11';
+
+            if (!fs.existsSync(serverPath)) return reject(new Error(`Server script not found at ${serverPath}`));
+
+            const pythonExecutable = fs.existsSync(venvPython) ? venvPython : (process.env.VIDEOSDK_PYTHON_EXECUTABLE || 'python3');
+
+            console.log(`[VideoSDK] Spawning python server with: ${pythonExecutable}`);
+
             this.pythonProcess = spawn(pythonExecutable, ['-u', serverPath], {
                 env: { ...process.env, VIDEOSDK_SOCKET_PATH: this.socketPath },
                 stdio: ['pipe', 'pipe', 'pipe']
@@ -112,6 +117,7 @@ class VideoSDK extends EventEmitter {
                 this.cleanupProcess();
                 reject(new Error(`Server failed to start`));
             }, SERVER_START_TIMEOUT);
+
             const checkSocket = setInterval(() => {
                 if (fs.existsSync(this.socketPath)) {
                     clearInterval(checkSocket);
@@ -119,10 +125,30 @@ class VideoSDK extends EventEmitter {
                     resolve();
                 }
             }, 200);
+
             this.pythonProcess.on('error', (err) => {
+                console.error('[VideoSDK] Failed to spawn python process:', err);
                 clearInterval(checkSocket);
                 clearTimeout(timeout);
                 reject(err);
+            });
+
+            this.pythonProcess.on('exit', (code, signal) => {
+                 if (code !== 0 && code !== null) {
+                     const error = new Error(`Python server exited unexpectedly with code ${code} and signal ${signal}`);
+                     console.error(error.message);
+                     this.emit('error', error);
+                 } else {
+                     console.log(`[VideoSDK] Python server exited cleanly (code: ${code}, signal: ${signal})`);
+                 }
+
+                 // If we are still waiting for connection (timeout active), fail the promise
+                 clearInterval(checkSocket);
+                 clearTimeout(timeout);
+                 // If we haven't resolved yet, this rejection will count.
+                 reject(new Error('Python server exited before connection'));
+
+                 this.cleanupProcess();
             });
         });
     }

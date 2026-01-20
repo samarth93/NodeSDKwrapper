@@ -12,7 +12,7 @@
         "build": "npm run proto && tsc && npm run copy-proto",
         "proto": "pbjs -t static-module -w commonjs -o client/src/proto/generated.js proto/*.proto && pbjs -t json -o client/src/proto/generated.json proto/*.proto && pbts -o client/src/proto/generated.d.ts client/src/proto/generated.js",
         "copy-proto": "mkdir -p client/dist/proto && cp client/src/proto/generated.* client/dist/proto/ && cp client/src/audio-worker.js client/src/video-worker.js client/dist/",
-        "postinstall": "python3.11 -m venv server/venv && server/venv/bin/python3 -m pip install --upgrade pip setuptools wheel && server/venv/bin/pip install -r server/requirements.txt",
+        "postinstall": "python3 -m venv server/venv && server/venv/bin/python3 -m pip install --upgrade pip setuptools wheel && server/venv/bin/pip install -r server/requirements.txt",
         "prepare": "npm run build"
     },
     "dependencies": {
