@@ -7,9 +7,30 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { Worker } from 'worker_threads';
 import * as proto from './proto/generated';
+import { REQUEST_TIMEOUT, MESSAGE_LENGTH_BYTES } from './constants';
+import { MediaProcessor } from './MediaProcessor';
+import {
+    RoomAPI,
+    SessionAPI,
+    RecordingAPI,
+    TranscriptionAPI,
+    RTMPAPI,
+    HLSAPI,
+    WHIPAPI,
+    WHEPAPI,
+    TelephoneAPI,
+    AIAgentAPI
+} from './api';
+import {
+    CreateRoomOptions,
+    RecordingConfig,
+    RTMPOutput,
+    LivestreamConfig,
+    HLSConfig,
+    TelephoneCallConfig,
+    AIAgentConfig
+} from './types';
 
-const REQUEST_TIMEOUT = 30000;
-const MESSAGE_LENGTH_BYTES = 4;
 const SERVER_START_TIMEOUT = 15000;
 
 interface JoinConfig {
@@ -36,18 +57,32 @@ class VideoSDK extends EventEmitter {
     private requestId: number = 0;
     private pending: Map<string, PendingRequest> = new Map();
 
+    public media: MediaProcessor;
+
     constructor() {
         super();
         this.sessionId = randomUUID().substring(0, 8);
-        const socketDir = path.join(os.tmpdir(), 'videosdk');
-        if (!fs.existsSync(socketDir)) fs.mkdirSync(socketDir, { recursive: true });
-        this.socketPath = path.join(socketDir, `${this.sessionId}.sock`);
+        const envSocketPath = process.env.VIDEOSDK_SOCKET_PATH;
+        if (envSocketPath) {
+            if (envSocketPath.endsWith('.sock')) {
+                this.socketPath = envSocketPath;
+            } else {
+                if (!fs.existsSync(envSocketPath)) fs.mkdirSync(envSocketPath, { recursive: true });
+                this.socketPath = path.join(envSocketPath, `${this.sessionId}.sock`);
+            }
+        } else {
+            const socketDir = path.join(os.tmpdir(), 'videosdk');
+            if (!fs.existsSync(socketDir)) fs.mkdirSync(socketDir, { recursive: true });
+            this.socketPath = path.join(socketDir, `${this.sessionId}.sock`);
+        }
+        this.media = new MediaProcessor(this.socketPath, this.sessionId);
     }
 
     async init(): Promise<void> {
         try {
             await this.startPythonServer();
             await this.connectControlPipe();
+            await this.media.initialize();
         } catch (error: any) {
             this.disconnect();
             throw new Error(`SDK Initialization failed: ${error.message}`);
@@ -117,23 +152,29 @@ class VideoSDK extends EventEmitter {
     }
 
     private initMediaWorkers(): void {
+        console.log(`[VideoSDK] initMediaWorkers called - creating workers for socket: ${this.socketPath}`);
+        
         const audioWorkerPath = path.join(__dirname, 'audio-worker.js');
         this.audioWorker = new Worker(audioWorkerPath, {
             workerData: { socketPath: this.socketPath, sessionId: this.sessionId }
         });
         this.audioWorker.on('message', (msg) => {
+            console.log(`[VideoSDK] Audio worker message: ${msg.type}`);
             if (msg.type === 'connected') this.emit('audio-pipe-connected');
         });
         this.audioWorker.postMessage({ type: 'connect' });
+        console.log('[VideoSDK] Audio worker created and connect message sent');
 
         const videoWorkerPath = path.join(__dirname, 'video-worker.js');
         this.videoWorker = new Worker(videoWorkerPath, {
             workerData: { socketPath: this.socketPath, sessionId: this.sessionId }
         });
         this.videoWorker.on('message', (msg) => {
+            console.log(`[VideoSDK] Video worker message: ${msg.type}`);
             if (msg.type === 'connected') this.emit('video-pipe-connected');
         });
         this.videoWorker.postMessage({ type: 'connect' });
+        console.log('[VideoSDK] Video worker created and connect message sent');
     }
 
     private handleControlData(data: Buffer): void {
@@ -161,10 +202,12 @@ class VideoSDK extends EventEmitter {
                     this.handleMethodResponse(proto.videosdk.ParticipantMethodResponse.decode(data));
                     break;
                 case MessageType.MEETING_EVENT:
-                    this.handleEvent(proto.videosdk.MeetingEvent.decode(data));
+                    const meetingEvent = proto.videosdk.MeetingEvent.decode(data);
+                    this.handleEvent(meetingEvent);
                     break;
                 case MessageType.PARTICIPANT_EVENT:
-                    this.handleEvent(proto.videosdk.ParticipantEvent.decode(data));
+                    const participantEvent = proto.videosdk.ParticipantEvent.decode(data);
+                    this.handleEvent(participantEvent);
                     break;
                 case MessageType.VIDEO_FRAME:
                     this.handleVideoFrame(proto.videosdk.VideoFrame.decode(data));
@@ -263,19 +306,37 @@ class VideoSDK extends EventEmitter {
     }
 
     sendVideoFrame(data: Uint8Array, width: number, height: number): void {
-        if (!this.videoWorker) return;
+        console.log(`[VideoSDK] sendVideoFrame called: ${data.length} bytes, ${width}x${height}`);
+        if (!this.videoWorker) {
+            console.log('[VideoSDK] Video worker not available');
+            return;
+        }
         const frame = proto.videosdk.VideoFrame.create({ data, width, height, timestamp: Date.now() });
         try {
-            this.videoWorker.postMessage({ type: 'video-frame', data: Buffer.from(proto.videosdk.VideoFrame.encode(frame).finish()) });
-        } catch (error) { this.emit('error', error); }
+            const encoded = Buffer.from(proto.videosdk.VideoFrame.encode(frame).finish());
+            console.log(`[VideoSDK] Sending encoded video frame to worker: ${encoded.length} bytes`);
+            this.videoWorker.postMessage({ type: 'video-frame', data: encoded });
+        } catch (error) { 
+            console.error('[VideoSDK] Error sending video frame:', error);
+            this.emit('error', error); 
+        }
     }
 
     sendAudioFrame(data: Uint8Array, sampleRate: number, channels: number): void {
-        if (!this.audioWorker) return;
+        console.log(`[VideoSDK] sendAudioFrame called: ${data.length} bytes, ${sampleRate}Hz, ${channels}ch`);
+        if (!this.audioWorker) {
+            console.log('[VideoSDK] Audio worker not available');
+            return;
+        }
         const frame = proto.videosdk.AudioFrame.create({ data, sampleRate, channels });
         try {
-            this.audioWorker.postMessage({ type: 'audio-frame', data: Buffer.from(proto.videosdk.AudioFrame.encode(frame).finish()) });
-        } catch (error) { this.emit('error', error); }
+            const encoded = Buffer.from(proto.videosdk.AudioFrame.encode(frame).finish());
+            console.log(`[VideoSDK] Sending encoded audio frame to worker: ${encoded.length} bytes`);
+            this.audioWorker.postMessage({ type: 'audio-frame', data: encoded });
+        } catch (error) { 
+            console.error('[VideoSDK] Error sending audio frame:', error);
+            this.emit('error', error); 
+        }
     }
 
     private cleanupProcess(): void {
@@ -303,6 +364,92 @@ class VideoSDK extends EventEmitter {
         payload.writeUInt8(pipeType, offset++);
         return payload.subarray(0, offset);
     }
+
+    static create = {
+        room: (options: CreateRoomOptions) => RoomAPI.create(options)
+    };
+
+    static validate = {
+        room: (roomId: string, token: string) => RoomAPI.validate(roomId, token)
+    };
+
+    static fetch = {
+        room: (roomId: string, token: string) => RoomAPI.fetch(roomId, token),
+        rooms: (token: string, options?: { page?: number; perPage?: number }) => RoomAPI.fetchAll(token, options),
+        session: (sessionId: string, token: string) => SessionAPI.fetch(sessionId, token),
+        sessions: (roomId: string, token: string, options?: { page?: number; perPage?: number }) => SessionAPI.fetchAll(roomId, token, options),
+        participants: (sessionId: string, token: string) => SessionAPI.fetchParticipants(sessionId, token)
+    };
+
+    static deactivate = {
+        room: (roomId: string, token: string) => RoomAPI.deactivate(roomId, token)
+    };
+
+    static end = {
+        session: (sessionId: string, token: string) => SessionAPI.end(sessionId, token)
+    };
+
+    static remove = {
+        participant: (sessionId: string, participantId: string, token: string) => SessionAPI.removeParticipant(sessionId, participantId, token)
+    };
+
+    static recording = {
+        start: (roomId: string, token: string, config?: RecordingConfig) => RecordingAPI.start(roomId, token, config),
+        stop: (roomId: string, token: string) => RecordingAPI.stop(roomId, token),
+        fetch: (recordingId: string, token: string) => RecordingAPI.fetch(recordingId, token),
+        fetchAll: (roomId: string, sessionId: string, token: string, options?: { page?: number; perPage?: number }) => RecordingAPI.fetchAll(roomId, sessionId, token, options),
+        delete: (recordingId: string, token: string) => RecordingAPI.delete(recordingId, token)
+    };
+
+    static transcription = {
+        start: (roomId: string, token: string) => TranscriptionAPI.start(roomId, token),
+        stop: (roomId: string, token: string) => TranscriptionAPI.stop(roomId, token),
+        fetch: (transcriptionId: string, token: string) => TranscriptionAPI.fetch(transcriptionId, token),
+        fetchAll: (roomId: string, sessionId: string, token: string) => TranscriptionAPI.fetchAll(roomId, sessionId, token)
+    };
+
+    static rtmp = {
+        start: (roomId: string, token: string, outputs: RTMPOutput[], config?: LivestreamConfig) => RTMPAPI.start(roomId, token, outputs, config),
+        stop: (roomId: string, token: string) => RTMPAPI.stop(roomId, token),
+        fetch: (rtmpId: string, token: string) => RTMPAPI.fetch(rtmpId, token),
+        fetchAll: (roomId: string, sessionId: string, token: string, options?: { page?: number; perPage?: number }) => RTMPAPI.fetchAll(roomId, sessionId, token, options)
+    };
+
+    static hls = {
+        start: (roomId: string, token: string, config?: HLSConfig) => HLSAPI.start(roomId, token, config),
+        stop: (roomId: string, token: string) => HLSAPI.stop(roomId, token),
+        fetch: (hlsId: string, token: string) => HLSAPI.fetch(hlsId, token),
+        fetchAll: (roomId: string, sessionId: string, token: string, options?: { page?: number; perPage?: number }) => HLSAPI.fetchAll(roomId, sessionId, token, options),
+        fetchArchive: (hlsId: string, token: string) => HLSAPI.fetchArchive(hlsId, token),
+        fetchThumbnail: (hlsId: string, token: string) => HLSAPI.fetchThumbnail(hlsId, token),
+        delete: (hlsId: string, token: string) => HLSAPI.delete(hlsId, token)
+    };
+
+    static whip = {
+        createSession: (roomId: string, sdpOffer: string, token: string, participantId?: string) => WHIPAPI.createSession(roomId, sdpOffer, token, participantId),
+        deleteSession: (sessionUrl: string, token: string) => WHIPAPI.deleteSession(sessionUrl, token),
+        trickleICE: (sessionUrl: string, iceCandidate: string, token: string) => WHIPAPI.trickleICE(sessionUrl, iceCandidate, token)
+    };
+
+    static whep = {
+        createSession: (roomId: string, sdpOffer: string, token: string, participantId?: string) => WHEPAPI.createSession(roomId, sdpOffer, token, participantId),
+        deleteSession: (sessionUrl: string, token: string) => WHEPAPI.deleteSession(sessionUrl, token),
+        trickleICE: (sessionUrl: string, iceCandidate: string, token: string) => WHEPAPI.trickleICE(sessionUrl, iceCandidate, token)
+    };
+
+    static telephone = {
+        dial: (roomId: string, token: string, config: TelephoneCallConfig) => TelephoneAPI.dial(roomId, token, config),
+        end: (callId: string, token: string) => TelephoneAPI.end(callId, token),
+        fetch: (callId: string, token: string) => TelephoneAPI.fetch(callId, token),
+        fetchAll: (token: string, filters?: any) => TelephoneAPI.fetchAll(token, filters)
+    };
+
+    static aiAgent = {
+        startSession: (config: AIAgentConfig, token: string) => AIAgentAPI.startSession(config, token),
+        endSession: (sessionId: string, token: string) => AIAgentAPI.endSession(sessionId, token),
+        fetchSessions: (token: string, options?: { page?: number; perPage?: number }) => AIAgentAPI.fetchSessions(token, options),
+        fetchDeployment: (deploymentId: string, tag: string, token: string) => AIAgentAPI.fetchDeployment(deploymentId, tag, token)
+    };
 }
 
 export default VideoSDK;

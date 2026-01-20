@@ -1,0 +1,241 @@
+{
+  "nested": {
+    "videosdk": {
+      "nested": {
+        "MeetingEvent": {
+          "fields": {
+            "event": {
+              "type": "string",
+              "id": 1
+            },
+            "meetingId": {
+              "type": "string",
+              "id": 2
+            },
+            "participantId": {
+              "type": "string",
+              "id": 3
+            },
+            "displayName": {
+              "type": "string",
+              "id": 4
+            },
+            "kind": {
+              "type": "string",
+              "id": 5
+            },
+            "status": {
+              "type": "string",
+              "id": 6
+            },
+            "message": {
+              "type": "string",
+              "id": 7
+            },
+            "isLocal": {
+              "type": "bool",
+              "id": 8
+            }
+          }
+        },
+        "JoinRequest": {
+          "fields": {
+            "meetingId": {
+              "type": "string",
+              "id": 1
+            },
+            "token": {
+              "type": "string",
+              "id": 2
+            },
+            "name": {
+              "type": "string",
+              "id": 3
+            },
+            "micEnabled": {
+              "type": "bool",
+              "id": 4
+            },
+            "webcamEnabled": {
+              "type": "bool",
+              "id": 5
+            }
+          }
+        },
+        "MeetingMethod": {
+          "fields": {
+            "requestId": {
+              "type": "string",
+              "id": 1
+            },
+            "method": {
+              "type": "string",
+              "id": 2
+            },
+            "join": {
+              "type": "JoinRequest",
+              "id": 3
+            },
+            "participantId": {
+              "type": "string",
+              "id": 4
+            }
+          }
+        },
+        "MeetingMethodResponse": {
+          "fields": {
+            "requestId": {
+              "type": "string",
+              "id": 1
+            },
+            "success": {
+              "type": "bool",
+              "id": 2
+            },
+            "error": {
+              "type": "string",
+              "id": 3
+            }
+          }
+        },
+        "ParticipantEvent": {
+          "fields": {
+            "event": {
+              "type": "string",
+              "id": 1
+            },
+            "participantId": {
+              "type": "string",
+              "id": 2
+            },
+            "displayName": {
+              "type": "string",
+              "id": 3
+            },
+            "kind": {
+              "type": "string",
+              "id": 4
+            },
+            "isLocal": {
+              "type": "bool",
+              "id": 5
+            }
+          }
+        },
+        "ParticipantMethod": {
+          "fields": {
+            "requestId": {
+              "type": "string",
+              "id": 1
+            },
+            "method": {
+              "type": "string",
+              "id": 2
+            },
+            "participantId": {
+              "type": "string",
+              "id": 3
+            },
+            "quality": {
+              "type": "string",
+              "id": 4
+            }
+          }
+        },
+        "ParticipantMethodResponse": {
+          "fields": {
+            "requestId": {
+              "type": "string",
+              "id": 1
+            },
+            "success": {
+              "type": "bool",
+              "id": 2
+            },
+            "error": {
+              "type": "string",
+              "id": 3
+            }
+          }
+        },
+        "MessageType": {
+          "values": {
+            "UNKNOWN": 0,
+            "MEETING_METHOD": 1,
+            "MEETING_METHOD_RESPONSE": 2,
+            "MEETING_EVENT": 3,
+            "PARTICIPANT_METHOD": 4,
+            "PARTICIPANT_METHOD_RESPONSE": 5,
+            "PARTICIPANT_EVENT": 6,
+            "VIDEO_FRAME": 7,
+            "AUDIO_FRAME": 8,
+            "PIPE_HANDSHAKE": 9
+          }
+        },
+        "PipeType": {
+          "values": {
+            "PIPE_CONTROL": 0,
+            "PIPE_AUDIO": 1,
+            "PIPE_VIDEO": 2
+          }
+        },
+        "PipeHandshake": {
+          "fields": {
+            "sessionId": {
+              "type": "string",
+              "id": 1
+            },
+            "pipeType": {
+              "type": "PipeType",
+              "id": 2
+            }
+          }
+        },
+        "VideoFrame": {
+          "fields": {
+            "data": {
+              "type": "bytes",
+              "id": 1
+            },
+            "width": {
+              "type": "int32",
+              "id": 2
+            },
+            "height": {
+              "type": "int32",
+              "id": 3
+            },
+            "timestamp": {
+              "type": "int64",
+              "id": 4
+            },
+            "participantId": {
+              "type": "string",
+              "id": 5
+            }
+          }
+        },
+        "AudioFrame": {
+          "fields": {
+            "data": {
+              "type": "bytes",
+              "id": 1
+            },
+            "sampleRate": {
+              "type": "int32",
+              "id": 2
+            },
+            "channels": {
+              "type": "int32",
+              "id": 3
+            },
+            "participantId": {
+              "type": "string",
+              "id": 4
+            }
+          }
+        }
+      }
+    }
+  }
+}
